@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from "vitest";
+import * as simulation from "../src/mountain";
 
 const q = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -42,6 +43,12 @@ test("mountain pace pauses after a tab change and records a finish without chang
     expect(
       document.querySelector("header [data-kata-arcade-nav]"),
     ).not.toBeNull();
+    expect(key("ArrowLeft")).toBe(true);
+    expect(key("p")).toBe(false);
+    window.dispatchEvent(new Event("blur"));
+    const visibility = new Event("visibilitychange");
+    document.dispatchEvent(visibility);
+    expect(q("panel").textContent).toContain("Make your line");
     click("start");
     let now = performance.now();
     const next = () => frame?.((now += 50));
@@ -90,6 +97,35 @@ test("mountain pace pauses after a tab change and records a finish without chang
     expect(q("panel").hidden).toBe(true);
     window.dispatchEvent(new Event("blur"));
     expect(q("panel").textContent).toContain("Run paused");
+    expect(key("ArrowRight")).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "r", repeat: true, bubbles: true }));
+    expect(q("panel").hidden).toBe(false);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", repeat: true, bubbles: true }));
+    expect(q("panel").hidden).toBe(false);
+    expect(key("Escape")).toBe(false);
+    expect(q("panel").hidden).toBe(true);
+    expect(key("p")).toBe(false);
+    expect(q("panel").hidden).toBe(false);
+
+    const run = simulation.createMountain();
+    Object.assign(run, {z: 45, rail: 0, ubers: 4, superTime: 10, boost: 30});
+    const seeded = vi.spyOn(simulation, "createMountain").mockReturnValueOnce(run);
+    click("restart");
+    next();
+    expect(q("stats").textContent).toContain("SUPER 4/9");
+    expect(q("stats").querySelector("meter")?.value).toBe(100);
+    expect(q("message").textContent).toContain("BALANCE");
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw Error("Quota denied");
+    });
+    Object.assign(run, {z: simulation.FINISH - .04, rail: -1, score: 1234, time: 40, rivalZ: simulation.FINISH});
+    next();
+    expect(q("panel").textContent).toContain("SAMPLE TARGET CLEARED");
+    expect(q("panel").textContent).toContain("rival finished");
+    expect(run.score).toBeGreaterThan(1234);
+    expect(set).toHaveBeenCalledWith("afterglow-mountain-v2-best", String(run.score));
+    expect(localStorage.getItem("afterglow-ridge-v1")).toBe(classic);
+    seeded.mockRestore();
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

@@ -115,3 +115,14 @@ test("the optional view only displays its route map during a ride and falls back
     vi.unstubAllGlobals();
   }
 });
+
+test("optional 3D rendering falls back to a 1× scale without a reported pixel ratio", () => {
+  vi.stubGlobal("devicePixelRatio", 0);
+  try {
+    const view = createMountainThree(document.createElement("canvas"));
+    expect(boundary.setPixelRatio).toHaveBeenLastCalledWith(1);
+    view.dispose();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

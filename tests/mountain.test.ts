@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMountain, stepMountain, FINISH, normalizeMountainBest, type MountainInput } from '../src/mountain';
+import { createMountain, stepMountain, snowHeight, FINISH, normalizeMountainBest, type MountainInput } from '../src/mountain';
 function ride() { const m = createMountain(); m.status = 'running'; return m; }
 function hold(m: ReturnType<typeof ride>, seconds: number, input: MountainInput = {}) { for (let t = 0; t < seconds - 1e-6; t += 1 / 120) stepMountain(m, Math.min(1 / 120, seconds - t), input); }
 describe('headed mountain input and scoring contract', () => {
@@ -24,4 +24,81 @@ describe('untrusted input boundaries', () => {
 describe('safe orientation and advanced grab gating', () => {
  it('rejects a near-half-flip touchdown', () => {const m=ride();hold(m,.7,{turn:1});hold(m,.7,{turn:-1});hold(m,.8,{crouch:true});hold(m,1.56);hold(m,.775,{flip:1});hold(m,1/120);expect(m.wipeouts).toBeGreaterThan(0);expect(m.cleanLandings).toBe(0);});
  it('does not grant advanced tricks from the Super unlock alone', () => {const m=ride();m.ubers=4;hold(m,.7,{turn:1});hold(m,.7,{turn:-1});hold(m,.8,{crouch:true});hold(m,.9,{grab:1,boost:true});expect(m.uberDone).toBe(false);});
+});
+
+describe('mountain wipeout and scoring boundaries', () => {
+  it('loses the pending combo when a downhill turn crosses the mountain edge', () => {
+    const m = ride();
+    Object.assign(m, {x: 47.99, heading: 1.2, combo: 200, boost: 80, ubers: 2});
+    stepMountain(m, 1 / 120);
+    expect(m.wipeouts).toBe(1);
+    expect(m.x).toBe(45);
+    expect(m.combo).toBe(0);
+    expect(m.boost).toBe(40);
+    expect(m.ubers).toBe(1);
+    expect(m.message).toContain('mountain boundary');
+  });
+
+  it('drops out of a rail when balance goes past one', () => {
+    const m = ride();
+    Object.assign(m, {rail: 0, z: 45, balance: .999, combo: 120});
+    stepMountain(m, 1 / 120, {turn: 1});
+    expect(m.rail).toBe(-1);
+    expect(m.combo).toBe(0);
+    expect(m.wipeouts).toBe(1);
+    expect(m.message).toContain('rail balance');
+  });
+
+  it.each([[999, 40, false], [1000, 48, false], [1000, 40, true]] as const)(
+    'requires both the finish target and a sub-48-second time (%d points at %d seconds)',
+    (score, time, medal) => {
+      const m = ride();
+      Object.assign(m, {z: FINISH - .01, score, time});
+      stepMountain(m, 1 / 120);
+      expect(m.status).toBe('finished');
+      expect(m.medal).toBe(medal);
+      expect(m.message).toContain(medal ? 'sample cleared' : 'Descent complete');
+    },
+  );
+});
+
+describe('advanced tricks use charge, release and repetition consistently', () => {
+  it('counts an ÜBER after the hold threshold and starts Super on the ninth clean landing', () => {
+    const m = ride();
+    Object.assign(m, {x: 2, z: 210, y: snowHeight(2, 210) + 12, vy: 0, air: true, boost: 100, ubers: 3});
+    hold(m, .8, {grab: 1, boost: true});
+    expect(m.uberDone).toBe(false);
+    expect(m.message).toContain('ÜBER grab');
+    hold(m, .1, {grab: 1, boost: true});
+    expect(m.uberDone).toBe(true);
+    for (let i = 0; i < 240 && m.air; i++) stepMountain(m, 1 / 120);
+    expect(m.cleanLandings).toBe(1);
+    expect(m.ubers).toBe(4);
+    expect(m.combo).toBeGreaterThan(700);
+    Object.assign(m, {z: 450, x: 2, y: snowHeight(2, 450) + 12, vy: 0, air: true, uberTime: 0, uberDone: false, grabTime: 0, grabKinds: 0, ubers: 8});
+    hold(m, .9, {grab: 1, boost: true});
+    expect(m.message).toContain('SUPER grab');
+    for (let i = 0; i < 240 && m.air; i++) stepMountain(m, 1 / 120);
+    expect(m.cleanLandings).toBe(2);
+    expect(m.ubers).toBe(0);
+    expect(m.superTime).toBeGreaterThan(13);
+    expect(m.repeats).toBe(1);
+    m.boost = 0;
+    const speed = m.speed;
+    hold(m, .2, {boost: true});
+    expect(m.speed).toBeGreaterThan(speed);
+    expect(m.boost).toBe(0);
+  });
+
+  it('reports completed flips and reduces repeated scores', () => {
+    const m = ride();
+    Object.assign(m, {z: 210, x: 2, y: snowHeight(2, 210) + .02, vy: -5, air: true, flipped: Math.PI * 2});
+    hold(m, .4);
+    expect(m.message).toContain('1 flip');
+    const points = m.combo;
+    Object.assign(m, {z: 230, x: 2, y: snowHeight(2, 230) + .02, vy: -5, air: true, flipped: Math.PI * 2});
+    hold(m, .4);
+    expect(m.message).toContain('repeat reduced');
+    expect(m.combo - points).toBe(Math.round(points / 2));
+  });
 });

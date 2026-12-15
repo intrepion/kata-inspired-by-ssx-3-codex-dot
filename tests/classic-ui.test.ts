@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from "vitest";
 import markup from "../index.html?raw";
+import * as game from "../src/game";
 
 const q = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -20,7 +21,7 @@ test("classic ride pauses on focus loss, records a completed run and recovers fr
     "afterglow-ridge-v1",
     JSON.stringify({
       version: 1,
-      unlocked: 2,
+      unlocked: 1,
       records: [{ score: 12, time: 38 }],
     }),
   );
@@ -57,6 +58,17 @@ test("classic ride pauses on focus loss, records a completed run and recovers fr
       document.querySelector<HTMLButtonElement>(`[data-course="${i}"]`)!;
     expect(course(1).disabled).toBe(false);
     expect(course(0).textContent).toMatch(/BEST 12 PTS/);
+    expect(course(2).disabled).toBe(true);
+    expect(course(2).textContent).toContain("EARN THE PREVIOUS MEDAL");
+    course(2).dispatchEvent(new MouseEvent("click"));
+    expect(q("hud").hidden).toBe(true);
+    expect(key("r")).toBe(true);
+    click("pause");
+    click("retry");
+    document.querySelector<HTMLButtonElement>('[data-action="grab"]')!.click();
+    window.dispatchEvent(new Event("blur"));
+    click("resume");
+    expect(q("overlay").hidden).toBe(true);
     click("sound");
     expect(q("sound").textContent).toContain("Audio unavailable");
     const played = vi.fn();
@@ -97,11 +109,26 @@ test("classic ride pauses on focus loss, records a completed run and recovers fr
     expect(played).toHaveBeenCalledOnce();
     click("motion");
     expect(q("motion").getAttribute("aria-pressed")).toBe("true");
+    click("motion");
+    expect(q("motion").getAttribute("aria-pressed")).toBe("false");
+    click("sound");
+    expect(q("sound").textContent).toBe("Sound off");
+    click("sound");
     course(0).click();
     expect(q("hud").hidden).toBe(false);
     expect(q("course-label").textContent).toBe("Blue Hour");
     let now = performance.now();
     const next = () => frame?.((now += 50));
+    const finish = () => {
+      for (let i = 0; i < 2400 && q("overlay").hidden; i++) next();
+      expect(q("overlay").hidden).toBe(false);
+    };
+    const baseRun = game.createRun;
+    const nearFinish = (i: number, score: number, time: number) => {
+      const run = baseRun(i);
+      Object.assign(run, {distance: game.courses[i].length - .04, score, time});
+      return vi.spyOn(game, "createRun").mockReturnValueOnce(run);
+    };
     const held = document.querySelector<HTMLButtonElement>(
       '[data-hold="boost"]',
     )!;
@@ -124,13 +151,17 @@ test("classic ride pauses on focus loss, records a completed run and recovers fr
       }),
     );
     key("ArrowRight");
+    expect(key("ArrowRight")).toBe(false);
     for (let i = 0; i < 3; i++) next();
     key("ArrowRight", "keyup");
+    pointer("pointerdown");
+    expect(held.classList.contains("active")).toBe(true);
     const visibility = vi
       .spyOn(document, "hidden", "get")
       .mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(q("result-title").textContent).toBe("On the ridge.");
+    expect(held.classList.contains("active")).toBe(false);
     pointer("pointerdown");
     expect(held.classList.contains("active")).toBe(false);
     visibility.mockReturnValue(false);
@@ -179,6 +210,45 @@ test("classic ride pauses on focus loss, records a completed run and recovers fr
     expect(q("result-stats").textContent).toContain("Save unavailable");
     unavailable.mockRestore();
     click("return");
+    // Frame-driven collision feedback uses the actual engine transition.
+    const falling = baseRun(0);
+    Object.assign(falling, {height: .05, vy: -.5, trickTimeRemaining: .4});
+    const unsafe = vi.spyOn(game, "createRun").mockReturnValueOnce(falling);
+    course(0).click();
+    next();
+    expect(q("chain").textContent).toContain("SETTLING");
+    for (let i = 0; i < 4; i++) next();
+    expect(q("announcer").textContent).toContain("Wipeout");
+    expect(falling.wipeouts).toBe(1);
+    unsafe.mockRestore();
+    click("return");
+
+    // Exercise the finish-time and score presentation without requiring a lengthy ride.
+    let settle = nearFinish(0, 0, 66);
+    course(0).click();
+    finish();
+    expect(q("result-copy").textContent).toContain("within 65s.");
+    settle.mockRestore();
+    click("return");
+    settle = nearFinish(1, 0, 30);
+    course(1).click();
+    finish();
+    expect(q("result-title").textContent).toBe("Another line awaits.");
+    expect(q("result-copy").textContent).toContain("900 banked points");
+    settle.mockRestore();
+    click("return");
+    settle = nearFinish(1, 950, 30);
+    course(1).click();
+    finish();
+    settle.mockRestore();
+    click("return");
+    expect(course(2).disabled).toBe(false);
+    settle = nearFinish(2, 1500, 30);
+    course(2).click();
+    finish();
+    expect(q("result-copy").textContent).toContain("All three ridges complete");
+    settle.mockRestore();
+    click("return");
     course(2).click();
     expect(q("course-label").textContent).toBe("Aurora Traverse");
     next();
@@ -190,6 +260,29 @@ test("classic ride pauses on focus loss, records a completed run and recovers fr
     click("home");
     expect(q("menu").hidden).toBe(false);
     expect(q("hud").hidden).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each(["empty", "blocked"] as const)("classic opens a fresh circuit with %s storage", async (storage) => {
+  document.body.innerHTML = new DOMParser().parseFromString(markup, "text/html").body.innerHTML;
+  localStorage.clear();
+  if (storage === "blocked") vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new DOMException("Storage is unavailable", "SecurityError");
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as CanvasRenderingContext2D);
+  vi.stubGlobal("matchMedia", () => ({matches: false}));
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  try {
+    vi.resetModules();
+    await import("../src/main");
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("[data-course]")];
+    expect(buttons.map(button => button.disabled)).toEqual([false, true, true]);
+    buttons[0].click();
+    expect(q("course-label").textContent).toBe("Blue Hour");
+    expect(q("hud").hidden).toBe(false);
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
