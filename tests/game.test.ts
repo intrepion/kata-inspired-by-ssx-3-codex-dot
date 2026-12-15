@@ -267,3 +267,17 @@ describe("full challenge circuit simulation", () => {
     expect(r.score).toBe(300);
   });
 });
+
+it("hides repeated terrain triggers for terrain already traversed", () => {
+  const run = createRun(0);
+  run.distance = 139.9;
+  run.seen.add(0);
+  step(run, .05);
+  expect(run.distance).toBeGreaterThan(140);
+  expect(run.height).toBe(0);
+  expect(run.seen.size).toBe(1);
+});
+
+it("uses a fresh progression level when stored unlocks are not integral", () => {
+  expect(normalizeSave({version: 1, unlocked: 1.5})).toEqual(freshSave());
+});
